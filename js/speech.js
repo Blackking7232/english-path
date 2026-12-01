@@ -220,26 +220,33 @@
       rec.interimResults = true;
       rec.maxAlternatives = 3;
 
-      let finalTranscript = "";
-      let gotResult = false;
+      let latestTranscript = "";
+      let emitted = false;
       this.listening = true;
+
+      const emitOnce = (txt) => {
+        const clean = String(txt || "").trim();
+        if (!clean || emitted) return;
+        emitted = true;
+        if (onResult) onResult(clean);
+      };
 
       const safetyTimer = setTimeout(() => {
         if (this.listening) this.stopListening();
-      }, 12000);
+      }, 20000);
 
       rec.onresult = (ev) => {
-        let interim = "";
-        for (let i = ev.resultIndex; i < ev.results.length; i++) {
+        let built = "";
+        let allFinal = true;
+        for (let i = 0; i < ev.results.length; i++) {
           const r = ev.results[i];
-          if (r.isFinal) finalTranscript += r[0].transcript + " ";
-          else interim += r[0].transcript;
+          built += (r[0] && r[0].transcript ? r[0].transcript : "") + " ";
+          if (!r.isFinal) allFinal = false;
         }
-        const combined = (finalTranscript + interim).trim();
-        if (combined && onInterim) onInterim(combined);
-        if (finalTranscript.trim()) {
-          gotResult = true;
-          if (onResult) onResult(finalTranscript.trim());
+        latestTranscript = built.trim();
+        if (latestTranscript && onInterim) onInterim(latestTranscript);
+        if (allFinal && latestTranscript) {
+          emitOnce(latestTranscript);
         }
       };
 
@@ -247,7 +254,9 @@
         clearTimeout(safetyTimer);
         this.listening = false;
         const code = ev && ev.error;
-        if (code === "not-allowed" || code === "service-not-allowed") {
+        if (code === "aborted" && latestTranscript) {
+          emitOnce(latestTranscript);
+        } else if (code === "not-allowed" || code === "service-not-allowed") {
           if (onError) onError("Permesso microfono negato o Dettatura/Siri disattivata nelle Impostazioni dell'iPhone. Puoi anche usare il microfono della tastiera iOS.");
         } else if (code === "no-speech") {
           if (onError) onError("Non ho sentito la voce. Tocca il microfono e parla vicino al telefono.");
@@ -260,8 +269,9 @@
       rec.onend = () => {
         clearTimeout(safetyTimer);
         this.listening = false;
-        if (!gotResult && finalTranscript.trim() && onResult) {
-          onResult(finalTranscript.trim());
+        /* Su iOS Safari rec.stop() termina spesso con risultati ancora interim: li salviamo qui */
+        if (latestTranscript) {
+          emitOnce(latestTranscript);
         }
         if (onEnd) onEnd();
       };

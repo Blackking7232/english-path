@@ -1,4 +1,4 @@
-const CACHE = "english-path-v4";
+const CACHE = "english-path-v5";
 const ASSETS = [
   "./",
   "./index.html",
@@ -48,31 +48,29 @@ self.addEventListener("fetch", (e) => {
     e.request.method !== "GET" ||
     url.includes("pollinations.ai") ||
     url.includes("mymemory.translated.net") ||
+    url.includes("languagetool.org") ||
     url.includes("/api/")
   ) {
     return;
   }
 
-  /* Cache-first con aggiornamento in background: una volta aggiunta alla Home su iPhone,
-     l'app si apre istantaneamente dalla memoria locale anche quando il server remoto va in pausa. */
+  /* Network-first con fallback immediato alla cache offline:
+     riceve subito ogni aggiornamento da GitHub Pages e funziona anche senza rete. */
   e.respondWith(
-    caches.match(e.request, { ignoreSearch: true }).then((cached) => {
-      const netFetch = fetch(e.request)
-        .then((res) => {
-          if (res && res.ok) {
-            const copy = res.clone();
-            caches.open(CACHE).then((c) => c.put(e.request, copy)).catch(() => {});
-          }
-          return res;
+    fetch(e.request, { cache: "no-cache" })
+      .then((res) => {
+        if (res && res.ok) {
+          const copy = res.clone();
+          caches.open(CACHE).then((c) => c.put(e.request, copy)).catch(() => {});
+        }
+        return res;
+      })
+      .catch(() =>
+        caches.match(e.request, { ignoreSearch: true }).then((cached) => {
+          if (cached) return cached;
+          if (e.request.mode === "navigate") return caches.match("./index.html");
+          return new Response("Offline", { status: 503 });
         })
-        .catch(() => null);
-
-      if (cached) return cached;
-      return netFetch.then((res) => {
-        if (res) return res;
-        if (e.request.mode === "navigate") return caches.match("./index.html");
-        return new Response("Offline", { status: 503 });
-      });
-    })
+      )
   );
 });

@@ -192,6 +192,9 @@
     app.speakResults = {};
     app.speakFreeText = "";
     app.speakAiFeedback = "";
+    app.speakEval = null;
+    app.speakEvalBusy = false;
+    app.speakWaitMsg = "";
     app.unitConvMode = "ai";
     initUnitConv(unit);
     setTab("unit");
@@ -904,9 +907,17 @@
 
           ${curRes ? `
             <div class="speak-score-box ${curRes.pct >= 75 ? "ok" : "warn"}">
-              <div>
+              <div style="width:100%">
                 <strong>Precisione pronuncia: ${curRes.pct}%</strong>
                 <p>Hai detto: <i>"${U.esc(curRes.said)}"</i></p>
+                ${curRes.diff.words.some((t) => !t.ok) ? `
+                  <div style="margin-top:8px;display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+                    <small style="font-weight:700">🔊 Riascolta parole da migliorare:</small>
+                    ${curRes.diff.words.filter((t) => !t.ok).map((t) => `
+                      <button class="tts-chip" data-action="tts" data-text="${U.esc(t.w)}">${U.icon("vol", 12)} ${U.esc(t.w)}</button>
+                    `).join("")}
+                  </div>
+                ` : ""}
               </div>
             </div>
           ` : ""}
@@ -935,23 +946,24 @@
 
         <!-- Part 2: Free Speaking Task -->
         <div class="sub-block">
-          <span class="eyebrow">Parte 2 · Produzione orale personale</span>
+          <span class="eyebrow">Parte 2 · Produzione orale personale (con correzione IA automatica)</span>
           <h4 class="sub-title">${U.esc(sp.prompt)}</h4>
           <div class="free-speak-box">
-            <textarea id="free-speak-area" class="text-area" rows="3" placeholder="Tocca 'Parla col microfono' qui sotto (o il microfono della tastiera iOS) e rispondi liberamente in inglese...">${U.esc(app.speakFreeText)}</textarea>
-            <div class="btn-row">
+            <textarea id="free-speak-area" class="text-area" rows="3" placeholder="Tocca 'Parla col microfono' (oppure detta/scrivi qui): appena finisci di parlare l'IA corregge subito i tuoi errori!">${U.esc(app.speakFreeText)}</textarea>
+            <div class="btn-row" style="flex-wrap:wrap">
               <button class="btn btn-secondary btn-sm ${speech.listening ? "recording" : ""}" data-action="speak-record-free">
-                ${U.icon("mic", 17)} ${speech.listening ? "Ferma microfono" : "Parla col microfono"}
+                ${U.icon("mic", 17)} ${speech.listening ? "Ferma e correggi" : "Parla col microfono"}
               </button>
-              <button class="btn btn-ghost btn-sm" data-action="speak-evaluate-free">
-                ${U.icon("spark", 17)} Valuta la mia risposta
+              <button class="btn btn-primary btn-sm" data-action="speak-evaluate-free" ${app.speakEvalBusy ? "disabled" : ""}>
+                ${U.icon("spark", 17)} ${app.speakEvalBusy ? "Analisi..." : "Correggi con IA"}
               </button>
+              ${app.speakFreeText ? `
+                <button class="btn btn-ghost btn-sm" data-action="speak-clear-free">Cancella</button>
+              ` : ""}
             </div>
           </div>
 
-          ${app.speakAiFeedback ? `
-            <div class="ai-feedback-card">${U.md(app.speakAiFeedback)}</div>
-          ` : ""}
+          ${renderSpeakingEvalCard()}
 
           <details class="model-answer">
             <summary>Vedi e ascolta un esempio di risposta modello</summary>
@@ -969,6 +981,49 @@
             Completa Speaking (+15 XP) → Dialogo finale
           </button>
         </div>
+      </div>
+    `;
+  }
+
+  function renderSpeakingEvalCard() {
+    const ev = app.speakEval;
+    if (!ev && !app.speakEvalBusy) {
+      return app.speakAiFeedback ? `<div class="ai-feedback-card">${U.md(app.speakAiFeedback)}</div>` : "";
+    }
+    if (!ev && app.speakEvalBusy) {
+      return `<div class="ai-feedback-card" id="speak-eval-status">⏳ ${U.esc(app.speakWaitMsg || "Controllo grammaticale e valutazione IA in corso...")}</div>`;
+    }
+    return `
+      <div class="ai-feedback-card speak-eval-card">
+        ${ev.hasError ? `
+          <div class="user-corr-box" style="margin-bottom:10px">
+            <div class="user-corr-title">✏️ Correzione errori nello Speaking</div>
+            <div class="user-corr-wrong">✗ Hai detto: <s>${U.esc(ev.original)}</s></div>
+            <div class="user-corr-right">
+              ✓ Corretto: <b>${U.esc(ev.corrected)}</b>
+              <button class="tts-chip" data-action="tts" data-text="${U.esc(ev.corrected)}">${U.icon("vol", 13)} Ascolta</button>
+              <button class="tts-chip" data-action="tts-slow" data-text="${U.esc(ev.corrected)}">0.7×</button>
+            </div>
+            ${ev.explanationsIt && ev.explanationsIt.length ? `
+              <div class="user-corr-expl">
+                ${ev.explanationsIt.map((ex) => `<div style="margin-top:4px">💡 ${U.md(ex)}</div>`).join("")}
+              </div>
+            ` : ""}
+          </div>
+        ` : `
+          <div style="color:var(--ok);font-weight:800;margin-bottom:8px">✓ Nessun errore grammaticale rilevato! Ottima frase.</div>
+        `}
+
+        ${ev.naturalUpgrade ? `
+          <div style="background:var(--bg-subtle);padding:9px 11px;border-radius:10px;margin-bottom:8px;font-size:0.86rem">
+            <div style="font-size:0.73rem;font-weight:800;text-transform:uppercase;color:var(--brand);margin-bottom:3px">🌟 Versione naturale da madrelingua</div>
+            <div style="font-weight:700;margin-bottom:5px">${U.esc(ev.naturalUpgrade)}</div>
+            <button class="tts-chip" data-action="tts" data-text="${U.esc(ev.naturalUpgrade)}">${U.icon("vol", 13)} Ascolta versione naturale</button>
+          </div>
+        ` : ""}
+
+        ${ev.commentIt ? `<div style="font-size:0.86rem;color:var(--text-2)">${U.md(ev.commentIt)}</div>` : ""}
+        ${app.speakEvalBusy ? `<div id="speak-eval-status" style="margin-top:8px;font-size:0.79rem;color:var(--text-3)">⏳ ${U.esc(app.speakWaitMsg || "Il tutor AI sta completando il commento avanzato...")}</div>` : ""}
       </div>
     `;
   }
@@ -2095,14 +2150,19 @@
       }
       case "speak-record-free": {
         if (speech.listening) { speech.stopListening(); render(); return; }
+        const areaNow = U.$("#free-speak-area");
+        const baseText = areaNow ? areaNow.value.trim() : (app.speakFreeText || "").trim();
+        app.speakFreeText = baseText;
         speech.listen({
           onInterim: (txt) => {
             const area = U.$("#free-speak-area");
-            if (area) area.value = (app.speakFreeText ? app.speakFreeText + " " : "") + txt;
+            if (area) area.value = (baseText ? baseText + " " : "") + txt;
           },
           onResult: (said) => {
-            app.speakFreeText = (app.speakFreeText ? app.speakFreeText + " " : "") + said;
+            app.speakFreeText = (baseText ? baseText + " " : "") + said;
             render();
+            /* Avvia subito la correzione grammaticale + IA appena finisci di parlare! */
+            if (unit) runFreeSpeakingEvaluation(unit);
           },
           onError: (msg) => { U.toast(msg, "warn"); render(); },
           onEnd: () => render(),
@@ -2111,22 +2171,14 @@
         break;
       }
       case "speak-evaluate-free": {
-        const txt = (app.speakFreeText || "").trim();
-        if (!txt) { U.toast("Parla o scrivi prima la tua risposta!"); return; }
-        {
-          app.speakAiFeedback = "Valutazione in corso...";
-          render();
-          try {
-            const fb = await ai.callAI(
-              [{ role: "user", text: `Task: ${unit.speaking.prompt}\nLearner's answer: "${txt}"` }],
-              `Sei un insegnante di inglese per italiani (livello ${unit.level}). Valuta in massimo 70 parole in italiano la risposta dello studente: 1) dì cosa va bene; 2) correggi eventuali errori; 3) proponi una versione naturale migliorata in inglese.`
-            );
-            app.speakAiFeedback = fb;
-          } catch (e) {
-            app.speakAiFeedback = buildOfflineSpeakingFeedback(txt, unit);
-          }
-        }
-        store.addXP(8);
+        if (unit) await runFreeSpeakingEvaluation(unit);
+        break;
+      }
+      case "speak-clear-free": {
+        app.speakFreeText = "";
+        app.speakEval = null;
+        app.speakAiFeedback = "";
+        app.speakEvalBusy = false;
         render();
         break;
       }
@@ -2336,6 +2388,62 @@
     return out;
   }
 
+  let speakWaitTimer = null;
+  async function runFreeSpeakingEvaluation(unit) {
+    if (app.speakEvalBusy) return;
+    const area = U.$("#free-speak-area");
+    if (area && area.value.trim()) app.speakFreeText = area.value.trim();
+    const txt = (app.speakFreeText || "").trim();
+    if (!txt) {
+      U.toast("Parla col microfono o scrivi prima la tua risposta!");
+      return;
+    }
+
+    clearInterval(speakWaitTimer);
+    app.speakEvalBusy = true;
+    app.speakEval = null;
+    app.speakWaitMsg = "Controllo grammaticale e valutazione IA in corso...";
+    render();
+
+    const finalEval = await ai.evaluateSpeaking(txt, {
+      prompt: unit.speaking && unit.speaking.prompt,
+      model: unit.speaking && unit.speaking.model,
+      level: unit.level || store.state.currentLevel || "A2",
+      onStage1: (st1) => {
+        /* Mostra istantaneamente (<200ms) la correzione grammaticale mentre l'AI completa il commento */
+        app.speakEval = {
+          hasError: st1.hasError,
+          original: st1.original,
+          corrected: st1.corrected,
+          explanationsIt: (st1.issues || []).map((i) => i.explanationIt),
+          naturalUpgrade: "",
+          commentIt: "",
+        };
+        render();
+      },
+      onWait: (sec) => {
+        clearInterval(speakWaitTimer);
+        let left = sec;
+        const tick = () => {
+          app.speakWaitMsg = left > 0 ? `Tutor AI occupato, completamento tra ${left}s...` : "Quasi pronto...";
+          const el = document.getElementById("speak-eval-status");
+          if (el) el.textContent = "⏳ " + app.speakWaitMsg;
+          if (left-- <= 0) clearInterval(speakWaitTimer);
+        };
+        tick();
+        speakWaitTimer = setInterval(tick, 1000);
+      },
+    });
+
+    clearInterval(speakWaitTimer);
+    app.speakEval = finalEval;
+    app.speakEvalBusy = false;
+    app.speakWaitMsg = "";
+    store.addXP(8);
+    U.sfx("ok");
+    render();
+  }
+
   async function sendUnitConvMessage(userText) {
     const unit = store.getUnit(app.unitId);
     if (!unit || app.unitConvBusy) return;
@@ -2365,6 +2473,10 @@
     }
 
     if (!struct || !struct.reply) {
+      /* Anche in modalità guidata o se Pollinations è occupato, correggi sempre la frase dello studente! */
+      if (!userMsg.correction) {
+        userMsg.correction = await ai.checkEnglishGrammar(userText);
+      }
       const steps = c.offline || [];
       const curStep = steps[app.unitConvTurn];
       const mistake = ai.analyzeMistakes(userText);
@@ -2385,7 +2497,7 @@
           struct = {
             reply: nextStep.bot,
             translationIt: "",
-            correctionIt: mistake || "Ottima risposta! Continua così.",
+            correctionIt: "",
             suggestions: nextStep.hint ? [nextStep.hint, "That sounds great, thank you!", "Could you tell me more?"] : ["That sounds great!", "Thank you very much!"],
           };
         } else {
@@ -2393,7 +2505,7 @@
           struct = {
             reply: `🎉 Wonderful conversation! You completed all exchanges in this scenario (+15 XP). Feel free to keep chatting or finish the unit!`,
             translationIt: `🎉 Ottima conversazione! Hai completato tutti gli scambi di questo scenario (+15 XP).`,
-            correctionIt: mistake || "Perfetto! Hai raggiunto l'obiettivo comunicativo dell'unità.",
+            correctionIt: "",
             suggestions: ["Thank you! Goodbye!", "Can we practise another question?"],
           };
         }
@@ -2445,9 +2557,11 @@
         struct.suggestions = ai.offlineStructuredReply(curMode.id, userText, turnIdx).suggestions || [];
       }
     } catch (e) {
+      if (curMode.id !== "grammar") {
+        userMsg.correction = await ai.checkEnglishGrammar(userText);
+      }
       struct = ai.offlineStructuredReply(curMode.id, userText, turnIdx);
-      struct.correctionIt = (struct.correctionIt ? struct.correctionIt + " · " : "") +
-        `Tutor AI online non raggiungibile (${e.message}): risposta dal coach offline. Riprova tra poco.`;
+      struct.correctionIt = "";
     }
     clearAiWait();
 
@@ -2493,7 +2607,16 @@
     }
 
     if ("serviceWorker" in navigator) {
-      navigator.serviceWorker.register("./sw.js").catch(() => {});
+      let refreshing = false;
+      navigator.serviceWorker.addEventListener("controllerchange", () => {
+        if (!refreshing) {
+          refreshing = true;
+          location.reload();
+        }
+      });
+      navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" })
+        .then((reg) => { try { reg.update(); } catch (e) {} })
+        .catch(() => {});
     }
   }
 

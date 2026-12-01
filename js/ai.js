@@ -102,8 +102,8 @@
      Endpoint OpenAI-compatibile: https://text.pollinations.ai/openai
      ========================================================= */
   const POLLINATIONS_URL = "https://text.pollinations.ai/openai";
-  const POLLINATIONS_MODEL = "openai";
-  const MAX_RETRIES = 3;
+  const POLLINATIONS_MODEL = "openai-fast";
+  const MAX_RETRIES = 2;
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -113,12 +113,12 @@
     if (h && !isNaN(parseFloat(h))) return Math.ceil(parseFloat(h));
     const m = String(bodyText || "").match(/retry after\s*(\d+)\s*s/i);
     if (m) return parseInt(m[1], 10);
-    return 15;
+    return 12;
   }
 
   /* Chiamata grezza: ritorna il testo dell'assistente. Gestisce in automatico i limiti di frequenza
-     (HTTP 402/429) provando prima il relay del server (IP separato) e, se necessario, aspettando e ritentando. */
-  async function callPollinations(chatMessages, { onWait, temperature = 0.7, timeoutMs = 60000 } = {}) {
+     (HTTP 402/429/503) aspettando e ritentando, avvisando la UI tramite onWait(secondi). */
+  async function callPollinations(chatMessages, { onWait, temperature = 0.7, timeoutMs = 45000, maxRetries = MAX_RETRIES } = {}) {
     const payload = JSON.stringify({
       model: POLLINATIONS_MODEL,
       messages: chatMessages,
@@ -132,9 +132,10 @@
       return msg && typeof msg.content === "string" ? msg.content.trim() : "";
     };
 
+    const isStaticHost = typeof location !== "undefined" && /\.github\.io$|\.netlify\.app$/i.test(location.hostname || "");
     let lastErr = null;
-    let triedRelay = false;
-    for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    let triedRelay = isStaticHost;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
       const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
       const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
       try {
@@ -147,7 +148,6 @@
         if (timer) clearTimeout(timer);
 
         if (res.status === 402 || res.status === 429 || res.status === 503) {
-          /* Prova subito il relay sul server (secondo IP indipendente) per evitare attese */
           if (!triedRelay) {
             triedRelay = true;
             try {
@@ -160,12 +160,12 @@
                 const rText = extractText(await rRes.json());
                 if (rText) return rText;
               }
-            } catch (re) { /* relay non disponibile (es. offline PWA): procedi con attesa automatica */ }
+            } catch (re) { /* relay non presente: procedi con attesa automatica */ }
           }
           const body = await res.text().catch(() => "");
-          const wait = Math.min(60, retryDelaySeconds(res, body) + 1);
+          const wait = Math.min(35, retryDelaySeconds(res, body) + 1);
           lastErr = new Error(`Server AI occupato (${res.status})`);
-          if (attempt < MAX_RETRIES) {
+          if (attempt < maxRetries) {
             if (onWait) onWait(wait);
             await sleep(wait * 1000);
             continue;
@@ -174,20 +174,20 @@
         }
         if (!res.ok) {
           lastErr = new Error(`HTTP ${res.status}`);
-          if (res.status >= 500 && attempt < MAX_RETRIES) { await sleep(2500); continue; }
+          if (res.status >= 500 && attempt < maxRetries) { await sleep(2500); continue; }
           throw lastErr;
         }
         const text = extractText(await res.json());
         if (!text) {
           lastErr = new Error("Risposta vuota");
-          if (attempt < MAX_RETRIES) { await sleep(1500); continue; }
+          if (attempt < maxRetries) { await sleep(1500); continue; }
           throw lastErr;
         }
         return text;
       } catch (e) {
         if (timer) clearTimeout(timer);
         lastErr = e && e.name === "AbortError" ? new Error("Tempo scaduto") : e;
-        if (attempt < MAX_RETRIES && !(lastErr && /HTTP 4\d\d/.test(lastErr.message))) {
+        if (attempt < maxRetries && !(lastErr && /HTTP 4\d\d/.test(lastErr.message))) {
           await sleep(2000);
           continue;
         }
@@ -338,31 +338,313 @@ Rules for "correction": check ONLY the learner's LAST message. Ignore capitalisa
   const callGeminiStructured = callAIStructured;
   const callGemini = callAI;
 
-  /* ---------- Mistake Detector for Italian Speakers ---------- */
-  function analyzeMistakes(text) {
-    const t = text.trim();
-    const checks = [
-      [/\bi have (\d+) years\b/i, "In inglese l'età si esprime con *to be*: **I am $1 years old**."],
-      [/\bi am agree\b/i, "*Agree* è già un verbo: si dice **I agree** (non *I am agree*)."],
-      [/\bpeoples\b/i, "*People* è già plurale: usa **people** senza -s."],
-      [/\bchildrens\b/i, "*Children* è già il plurale di *child*."],
-      [/\binformations\b/i, "*Information* è non numerabile (uncountable): usa **information / some information**."],
-      [/\badvices\b/i, "*Advice* è uncountable: usa **some advice / a piece of advice**."],
-      [/\bdidn't (went|saw|bought|ate|took|had|made|came)\b/i, "Dopo **didn't** il verbo va sempre alla forma base (es. *didn't go, didn't see*)."],
-      [/\bcan to (\w+)/i, "Dopo il modale **can** non si usa mai *to*: **can $1**."],
-      [/\bmust to (\w+)/i, "Dopo **must** non si usa *to*: **must $1**."],
-      [/\bdepends from\b/i, "Con *depend* si usa la preposizione **on**: **It depends on...**"],
-      [/\bmarried with\b/i, "In inglese si dice **married to** (non *married with*)."],
-      [/\bdespite of\b/i, "**Despite** si usa sempre senza *of* (*despite the rain* oppure *in spite of the rain*)."],
-      [/\bfor (buy|go|see|learn|work|study|make|do)\b/i, "Per esprimere lo scopo ('per fare') si usa **to + verbo base** (*to $1*), non *for*."],
-      [/\blook forward to (see|meet|hear|go|start)\b/i, "Dopo **look forward to** il verbo va in **-ing**: **look forward to $1ing**."],
-      [/\bi like very much (\w+)/i, "In inglese *very much* non va tra verbo e oggetto: mettilo a fine frase (**I like $1 very much**) o usa **I really like $1**."],
-    ];
-    for (const [re, msg] of checks) {
-      const m = t.match(re);
-      if (m) return msg.replace("$1", m[1] || "");
+  /* =========================================================
+     Hybrid Grammar & Speaking Evaluator (Instant + AI)
+     1) Regole mirate per errori tipici degli italiani (tempi verbali, preposizioni, uncountable)
+     2) LanguageTool API gratuita senza chiave (motherTongue=it, <200ms, zero blocchi)
+     3) Pollinations AI per feedback discorsivo e riformulazione naturale da madrelingua
+     ========================================================= */
+  const PRESENT_TO_PAST = {
+    go: "went", goes: "went", see: "saw", sees: "saw", buy: "bought", buys: "bought",
+    eat: "ate", eats: "ate", drink: "drank", drinks: "drank", take: "took", takes: "took",
+    make: "made", makes: "made", have: "had", has: "had", do: "did", does: "did",
+    come: "came", comes: "came", get: "got", gets: "got", meet: "met", meets: "met",
+    leave: "left", leaves: "left", spend: "spent", spends: "spent", lose: "lost", loses: "lost",
+    wake: "woke", wakes: "woke", write: "wrote", writes: "wrote", speak: "spoke", speaks: "spoke",
+    find: "found", finds: "found", feel: "felt", feels: "felt", think: "thought", thinks: "thought",
+    sleep: "slept", sleeps: "slept", run: "ran", runs: "ran", drive: "drove", drives: "drove",
+    fly: "flew", flies: "flew", give: "gave", gives: "gave", tell: "told", tells: "told",
+    say: "said", says: "said", pay: "paid", pays: "paid", bring: "brought", brings: "brought",
+    visit: "visited", visits: "visited", work: "worked", works: "worked", play: "played", plays: "played",
+    watch: "watched", watches: "watched", stay: "stayed", stays: "stayed", cook: "cooked", cooks: "cooked",
+    start: "started", starts: "started", finish: "finished", finishes: "finished",
+    walk: "walked", walks: "walked", talk: "talked", talks: "talked", study: "studied", studies: "studied",
+    relax: "relaxed", relaxes: "relaxed", tidy: "tidied", tidies: "tidied", chat: "chatted", chats: "chatted",
+    book: "booked", books: "booked", miss: "missed", misses: "missed", enjoy: "enjoyed", enjoys: "enjoyed",
+    invite: "invited", invites: "invited", arrive: "arrived", arrives: "arrived", travel: "travelled", travels: "travelled",
+    am: "was", is: "was", are: "were", "don't": "didn't", "doesn't": "didn't"
+  };
+
+  const PAST_TO_BASE = {
+    went: "go", saw: "see", bought: "buy", ate: "eat", drank: "drink", took: "take",
+    made: "make", had: "have", came: "come", got: "get", met: "meet", left: "leave",
+    spent: "spend", lost: "lose", woke: "wake", wrote: "write", spoke: "speak",
+    found: "find", felt: "feel", thought: "think", slept: "sleep", liked: "like",
+    watched: "watch", worked: "work", played: "play", visited: "visit", cooked: "cook",
+    stayed: "stay", started: "start", finished: "finish", arrived: "arrive"
+  };
+
+  function runItalianLearnerRules(inputText) {
+    let working = String(inputText || "").trim();
+    const issues = [];
+    if (!working) return { corrected: working, issues };
+
+    const applyRule = (regex, replacer, explainFn) => {
+      working = working.replace(regex, function (...args) {
+        const full = args[0];
+        const rep = typeof replacer === "function" ? replacer(...args) : full.replace(regex, replacer);
+        if (rep && rep.toLowerCase() !== full.toLowerCase()) {
+          issues.push({
+            wrong: full,
+            right: rep,
+            explanationIt: typeof explainFn === "function" ? explainFn(...args, rep) : explainFn,
+          });
+          return rep;
+        }
+        return full;
+      });
+    };
+
+    /* 1. Espressioni di tempo passato + verbo al presente (es. "Yesterday I go" -> "Yesterday I went") */
+    const hasPastMarker = /\b(yesterday|last\s+(?:night|week|weekend|month|year|summer|winter|spring|autumn|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|\d+\s+(?:minutes?|hours?|days?|weeks?|months?|years?)\s+ago|in\s+(?:19\d\d|20[01]\d|202[0-5])|when\s+i\s+was)\b/i.test(working);
+    if (hasPastMarker) {
+      const verbKeys = Object.keys(PRESENT_TO_PAST).sort((a, b) => b.length - a.length).map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+      const pastRe = new RegExp(`\\b(I|you|he|she|it|we|they|my\\s+\\w+)\\s+(${verbKeys})\\b`, "gi");
+      applyRule(
+        pastRe,
+        (full, subj, v) => {
+          const low = v.toLowerCase();
+          let past = PRESENT_TO_PAST[low];
+          if (!past) return full;
+          if (low === "are" && /^(i|he|she|it)$/i.test(subj)) past = "was";
+          if ((low === "am" || low === "is") && /^(you|we|they)$/i.test(subj)) past = "were";
+          return `${subj} ${past}`;
+        },
+        (full, subj, v, _off, _str, rep) => `Con un tempo passato concluso (*yesterday, last..., ...ago*) in inglese serve il **Past Simple**: **${rep}** (non *${subj} ${v}*).`
+      );
     }
-    return null;
+
+    /* 2. Dopo didn't / did ... ? verbo sempre alla forma base */
+    const pastKeys = Object.keys(PAST_TO_BASE).join("|");
+    applyRule(
+      new RegExp(`\\b(didn't|did\\s+(?:i|you|he|she|it|we|they))\\s+(${pastKeys})\\b`, "gi"),
+      (full, aux, v) => `${aux} ${PAST_TO_BASE[v.toLowerCase()] || v}`,
+      (full, aux, v) => `Dopo **${aux}** il verbo torna sempre alla **forma base**: **${PAST_TO_BASE[v.toLowerCase()]}** (non *${v}*).`
+    );
+
+    /* 3. Durata con since/for + Present Simple -> Present Perfect */
+    applyRule(
+      /\bI\s+(live|work|study|know)\s+([^.,;!?]{0,35}?)\s+(since\s+\w+|for\s+(?:two|three|four|five|six|seven|eight|nine|ten|\d+|many|a\s+few|several)\s+(?:days|weeks|months|years))\b/gi,
+      (full, v, mid, dur) => {
+        const pp = { live: "have lived", work: "have worked", study: "have studied", know: "have known" }[v.toLowerCase()];
+        return `I ${pp}${mid ? " " + mid.trim() : ""} ${dur}`;
+      },
+      "Per un'azione iniziata nel passato che continua ancora oggi (*for / since*) non si usa il presente come in italiano, ma il **Present Perfect** (*I have lived / worked*)."
+    );
+
+    /* 4. Errori classici italiani (età, sensazioni con have, modali + to, preposizioni, uncountable) */
+    const directRules = [
+      [/\bi have (\d+) years(?: old)?\b/gi, "I am $1 years old", "In inglese l'età si esprime con **to be**: **I am ... years old** (mai *I have*)."],
+      [/\b(i|you|we|they) have (hungry|thirsty|cold|hot|sleepy|afraid|right|wrong)\b/gi, (m, s, adj) => `${s} ${/^i$/i.test(s) ? "am" : "are"} ${adj.toLowerCase()}`, "Con *fame, sete, freddo, caldo, ragione, paura* si usa **to be** (*I am hungry / cold*), non *have*."],
+      [/\b(he|she) has (hungry|thirsty|cold|hot|sleepy|afraid|right|wrong)\b/gi, "$1 is $2", "Con *fame, sete, freddo, caldo, ragione* si usa **to be** (*he/she is...*), non *has*."],
+      [/\bi am agree\b/gi, "I agree", "*Agree* è già un verbo: si dice **I agree** (mai *I am agree*)."],
+      [/\bi am not agree\b/gi, "I don't agree", "*Agree* è un verbo normale: la negativa è **I don't agree**."],
+      [/\b(i|he|she) born in\b/gi, "$1 was born in", "'Nascere' in inglese è passivo: **was/were born** (*I was born in...*)."],
+      [/\b(i|we|they) is\b/gi, (m, s) => `${s} ${/^i$/i.test(s) ? "am" : "are"}`, "Accordo soggetto-verbo *to be*: usa **I am** / **we, they are**."],
+      [/\b(he|she|it) don't\b/gi, "$1 doesn't", "Alla 3ª persona singolare (*he/she/it*) la negativa al presente è **doesn't**."],
+      [/\b(he|she|it) have\b/gi, "$1 has", "Alla 3ª persona singolare (*he/she/it*) si usa **has**."],
+      [/\b(can|must|should|could|would|might|will) to (\w+)\b/gi, "$1 $2", "Dopo i verbi modali (*can, must, should, will...*) **non si mette mai 'to'**."],
+      [/\bpeoples\b/gi, "people", "*People* ('persone') è già plurale: non prende la *-s*."],
+      [/\bchildrens\b/gi, "children", "*Children* è già il plurale irregolare di *child*."],
+      [/\binformations\b/gi, "information", "*Information* è non numerabile (*uncountable*): niente *-s* finale."],
+      [/\badvices\b/gi, "advice", "*Advice* è *uncountable*: usa **some advice** o **a piece of advice**."],
+      [/\bluggages\b/gi, "luggage", "*Luggage* è *uncountable*: usa **luggage** al singolare."],
+      [/\bhomeworks\b/gi, "homework", "*Homework* è *uncountable*: si usa sempre senza *-s*."],
+      [/\bmarried with\b/gi, "married to", "In inglese si dice **married to** (non *married with*)."],
+      [/\bdepend(s|ed)? from\b/gi, "depend$1 on", "Con *depend* la preposizione corretta è **on** (*depend on*)."],
+      [/\binterested to\b/gi, "interested in", "Si dice sempre **interested in** (+ nome o verbo in *-ing*)."],
+      [/\bgood in\b/gi, "good at", "Per dire 'bravo in qualcosa' si usa **good at** (*good at cooking / English*)."],
+      [/\blisten (?:the )?music\b/gi, "listen to music", "Il verbo *listen* richiede sempre **to**: **listen to music**."],
+      [/\bgo to home\b/gi, "go home", "Con *home* e verbi di movimento non si usa *to*: **go home / get home**."],
+      [/\bdespite of\b/gi, "despite", "**Despite** si usa sempre senza *of* (oppure usa *in spite of*)."],
+      [/\bdiscuss about\b/gi, "discuss", "Il verbo *discuss* non vuole *about*: **discuss something**."],
+      [/\bexplain (me|you|him|her|us|them)\b/gi, "explain to $1", "Con *explain* serve **to** prima della persona: **explain to me**."],
+      [/\bsay (me|you|him|her|us|them)\b/gi, "tell $1", "Prima della persona senza *to* si usa **tell** (*tell me*), non *say me*."],
+      [/\bmake a photo\b/gi, "take a photo", "In inglese le foto si 'prendono': **take a photo** (non *make*)."],
+      [/\bmade a photo\b/gi, "took a photo", "In inglese si dice **took a photo** (non *made*)."],
+      [/\bdo a mistake\b/gi, "make a mistake", "Con *mistake* si usa **make**: **make a mistake**."],
+      [/\bdid a mistake\b/gi, "made a mistake", "Con *mistake* si usa **make**: **made a mistake**."],
+      [/\btoo much (big|small|long|short|expensive|cheap|cold|hot|hard|difficult|easy|tired|late|early|noisy|far)\b/gi, "too $1", "Davanti a un aggettivo si usa solo **too** (*too long, too expensive*), mai *too much*."],
+      [/\bfor (buy|go|see|learn|work|study|make|do|get|find|improve|practise|practice|travel|eat)\b/gi, "to $1", "Per esprimere lo scopo ('per fare qualcosa') si usa **to + verbo base**, non *for*."],
+      [/\blook forward to (see|meet|hear|go|start|visit|work)\b/gi, "look forward to $1ing", "Dopo **look forward to** il verbo va in **-ing**."],
+      [/\bi like very much ([\w\s]{2,20}?)(?=[.,;!?]|$)/gi, "I really like $1", "In inglese *very much* non va tra verbo e complemento: usa **I really like ...** o metti *very much* alla fine."]
+    ];
+
+    for (const [re, rep, expl] of directRules) {
+      applyRule(re, rep, expl);
+    }
+
+    return { corrected: working, issues };
+  }
+
+  function translateLtMessageToIt(m, wrongFrag, rightFrag) {
+    const id = (m.rule && m.rule.id) || "";
+    const cat = (m.rule && m.rule.category && m.rule.category.id) || "";
+    const msg = m.message || "";
+    if (/HE_VERB_AGR|PERS_PRONOUN_AGREEMENT|SVA|AGREEMENT/i.test(id)) {
+      return `Accordo soggetto-verbo: usa **${rightFrag}** invece di *${wrongFrag}*.`;
+    }
+    if (/AUXILIARY_DO|BASE_FORM|NON3PRS_VERB|MD_BASEFORM/i.test(id)) {
+      return `Forma verbale dopo ausiliare/modale: usa **${rightFrag}** invece di *${wrongFrag}*.`;
+    }
+    if (/EN_A_VS_AN/i.test(id)) {
+      return `Articolo indeterminativo: davanti a suono vocalico usa **an**, davanti a consonantico **a** (**${rightFrag}**).`;
+    }
+    if (/MORFOLOGIK|HUNSPELL|SPELLING|TYPOS/i.test(id) || cat === "TYPOS") {
+      return `Ortografia/forma della parola: **${rightFrag}** invece di *${wrongFrag}*.`;
+    }
+    if (/PREPOSITION|COLLOCATION/i.test(id)) {
+      return `Preposizione/espressione corretta: **${rightFrag}** (non *${wrongFrag}*).`;
+    }
+    if (/TENSE|PAST|PARTICIPLE|HAVE_PART_AGREEMENT/i.test(id)) {
+      return `Tempo verbale / participio: usa **${rightFrag}** invece di *${wrongFrag}*.`;
+    }
+    return `Meglio dire **${rightFrag}** invece di *${wrongFrag}* (${msg.replace(/["“”‘’]/g, "'")}).`;
+  }
+
+  /* Controllo grammaticale completo istantaneo (<200ms, senza chiave, zero blocchi) */
+  async function checkEnglishGrammar(text, opts = {}) {
+    const original = String(text || "").trim();
+    if (!original) return { hasError: false, original: "", corrected: "", explanationIt: "", issues: [] };
+
+    const local = runItalianLearnerRules(original);
+    let working = local.corrected;
+    const issues = [...local.issues];
+
+    /* LanguageTool Public API (CORS *, gratuita, senza registrazione) */
+    try {
+      const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), 4500) : null;
+      const lang = (opts.lang || (EP.store && EP.store.state.settings.accent) || "en-GB").replace("_", "-");
+      const body = new URLSearchParams({
+        text: working,
+        language: /^en-(US|GB)$/i.test(lang) ? lang : "en-GB",
+        motherTongue: "it",
+      });
+      const res = await fetch("https://api.languagetool.org/v2/check", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: body.toString(),
+        signal: ctrl ? ctrl.signal : undefined,
+      });
+      if (timer) clearTimeout(timer);
+      if (res.ok) {
+        const data = await res.json();
+        const ignoreIds = /^(UPPERCASE_SENTENCE_START|WHITESPACE_RULE|COMMA_COMPOUND_SENTENCE|EN_QUOTES|DASH_RULE|SENTENCE_WHITESPACE|PUNCTUATION_PARAGRAPH_END|I_LOWERCASE)$/;
+        const valid = (data.matches || []).filter((m) => {
+          const id = (m.rule && m.rule.id) || "";
+          if (ignoreIds.test(id)) return false;
+          if (!m.replacements || !m.replacements.length) return false;
+          const frag = working.slice(m.offset, m.offset + m.length);
+          /* Non segnalare nomi propri con iniziale maiuscola (es. Alessio, Bologna) */
+          if (/MORFOLOGIK|SPELLING/i.test(id) && /^[A-Z][a-z]+$/.test(frag)) return false;
+          const rep = m.replacements[0].value;
+          if (!rep || rep.toLowerCase() === frag.toLowerCase()) return false;
+          return true;
+        });
+
+        /* Applica le sostituzioni da destra a sinistra per non spostare gli offset */
+        const sortedDesc = [...valid].sort((a, b) => b.offset - a.offset);
+        const ltIssues = [];
+        for (const m of sortedDesc) {
+          const frag = working.slice(m.offset, m.offset + m.length);
+          const rep = m.replacements[0].value;
+          working = working.slice(0, m.offset) + rep + working.slice(m.offset + m.length);
+          ltIssues.unshift({
+            wrong: frag,
+            right: rep,
+            explanationIt: translateLtMessageToIt(m, frag, rep),
+          });
+        }
+        issues.push(...ltIssues);
+      }
+    } catch (e) { /* offline: restano attive tutte le regole locali */ }
+
+    /* Capitalizza la prima lettera e il pronome "I" per una frase corretta pulita */
+    let cleanCorrected = working.replace(/\bi\b/g, "I").replace(/\bi'(m|ve|d|ll)\b/gi, (_, s) => `I'${s.toLowerCase()}`);
+    if (cleanCorrected) cleanCorrected = cleanCorrected.charAt(0).toUpperCase() + cleanCorrected.slice(1);
+    if (cleanCorrected && !/[.!?]$/.test(cleanCorrected)) cleanCorrected += ".";
+
+    const hasError = issues.length > 0 && U.norm(cleanCorrected) !== U.norm(original);
+    const explanationIt = issues.map((x) => x.explanationIt).slice(0, 3).join(" ");
+
+    return {
+      hasError,
+      original,
+      corrected: hasError ? cleanCorrected : "",
+      explanationIt,
+      issues,
+    };
+  }
+
+  /* Valutazione Speaking in 2 fasi:
+     Fase 1 (<200ms): correzione grammaticale garantita e immediata (LanguageTool + regole IT)
+     Fase 2: commento e versione madrelingua tramite Pollinations AI (se raggiungibile) */
+  async function evaluateSpeaking(userText, { prompt, model, level = "A2", onStage1, onWait } = {}) {
+    const clean = String(userText || "").trim();
+    const stage1 = await checkEnglishGrammar(clean);
+    if (onStage1) onStage1(stage1);
+
+    try {
+      const sys = `You are a friendly expert English teacher for Italian learners (CEFR level ${level}).
+Evaluate the learner's spoken answer to the Speaking task. Ignore missing punctuation or capitalisation from voice dictation; focus on real grammar, verb tenses, prepositions, vocabulary and natural phrasing.
+Return ONLY a valid raw JSON object (no markdown fences) with these exact keys:
+{"hasError": true, "corrected": "The learner's answer rewritten in correct English (keep their meaning)", "errorsIt": ["Spiegazione chiara in ITALIANO del 1° errore", "Eventuale 2° errore in ITALIANO"], "naturalUpgrade": "A slightly richer, natural native-speaker version at level ${level} (1-2 sentences)", "commentIt": "Breve incoraggiamento e giudizio sulla pertinenza della risposta IN ITALIANO"}
+If the learner's English has NO grammar/vocabulary mistakes at all, set "hasError": false and "errorsIt": [].`;
+
+      const raw = await callPollinations(
+        [
+          { role: "system", content: sys },
+          { role: "user", content: `Speaking task: "${prompt || ""}"\nLearner's spoken answer: "${clean}"` },
+        ],
+        { onWait, temperature: 0.4, maxRetries: 1, timeoutMs: 28000 }
+      );
+      const parsed = parseLooseJSON(raw);
+      if (parsed && (parsed.corrected || parsed.commentIt || parsed.naturalUpgrade)) {
+        const aiCorrected = String(parsed.corrected || "").trim();
+        const aiHasErr = !!(parsed.hasError && aiCorrected && U.norm(aiCorrected) !== U.norm(clean));
+        const mergedHasError = stage1.hasError || aiHasErr;
+        const finalCorrected = aiHasErr ? aiCorrected : (stage1.corrected || "");
+        const aiErrors = Array.isArray(parsed.errorsIt) ? parsed.errorsIt.filter(Boolean) : [];
+        const finalIssues = aiErrors.length
+          ? aiErrors
+          : stage1.issues.map((i) => i.explanationIt);
+
+        return {
+          source: "ai+lt",
+          hasError: mergedHasError,
+          original: clean,
+          corrected: mergedHasError ? finalCorrected : "",
+          explanationsIt: finalIssues,
+          naturalUpgrade: String(parsed.naturalUpgrade || "").trim(),
+          commentIt: String(parsed.commentIt || "").trim(),
+          model: model || "",
+        };
+      }
+    } catch (e) { /* Pollinations occupato o offline: usiamo il risultato completo Stage 1 */ }
+
+    const words = clean.split(/\s+/).filter(Boolean).length;
+    const defaultComment = stage1.hasError
+      ? "Ho individuato e corretto qui sopra i punti grammaticali della tua risposta. Ascolta la frase corretta e riprova a dirla ad alta voce!"
+      : (words < 6
+        ? "Grammatica corretta! Prova ad allungare un po' la risposta aggiungendo un dettaglio in più (puoi prendere spunto dal modello)."
+        : "Ottimo lavoro! La tua frase è grammaticalmente corretta e ben strutturata.");
+
+    return {
+      source: "lt",
+      hasError: stage1.hasError,
+      original: clean,
+      corrected: stage1.corrected,
+      explanationsIt: stage1.issues.map((i) => i.explanationIt),
+      naturalUpgrade: model && U.norm(model) !== U.norm(clean) ? model : "",
+      commentIt: defaultComment,
+      model: model || "",
+    };
+  }
+
+  function analyzeMistakes(text) {
+    const r = runItalianLearnerRules(text);
+    return r.issues.length ? r.issues.map((x) => x.explanationIt).join(" ") : null;
   }
 
   /* ---------- Context-Aware Offline Tutor (when no API key is set) ---------- */
@@ -650,6 +932,8 @@ Rules for "correction": check ONLY the learner's LAST message. Ignore capitalisa
     callAI,
     callAIStructured,
     translateToItalian,
+    checkEnglishGrammar,
+    evaluateSpeaking,
     callGemini,
     callGeminiStructured,
     offlineStructuredReply,
