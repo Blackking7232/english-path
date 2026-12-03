@@ -1,8 +1,8 @@
-const CACHE = "english-path-v5";
+const CACHE = "english-path-v6";
 const ASSETS = [
   "./",
   "./index.html",
-  "./styles.css",
+  "./styles.css?v=6",
   "./manifest.webmanifest",
   "./icons/icon-180.png",
   "./icons/icon-192.png",
@@ -18,12 +18,12 @@ const ASSETS = [
   "./data/b2_part2.js",
   "./data/c1_part1.js",
   "./data/c1_part2.js",
-  "./data/preloaded-backup.js",
-  "./js/util.js",
-  "./js/store.js",
-  "./js/speech.js",
-  "./js/ai.js",
-  "./js/app.js"
+  "./data/preloaded-backup.js?v=6",
+  "./js/util.js?v=6",
+  "./js/store.js?v=6",
+  "./js/speech.js?v=6",
+  "./js/ai.js?v=6",
+  "./js/app.js?v=6"
 ];
 
 self.addEventListener("install", (e) => {
@@ -54,8 +54,6 @@ self.addEventListener("fetch", (e) => {
     return;
   }
 
-  /* Network-first con fallback immediato alla cache offline:
-     riceve subito ogni aggiornamento da GitHub Pages e funziona anche senza rete. */
   e.respondWith(
     fetch(e.request, { cache: "no-cache" })
       .then((res) => {
