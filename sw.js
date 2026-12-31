@@ -1,8 +1,8 @@
-const CACHE = "english-path-v6";
+const CACHE = "english-path-v7";
 const ASSETS = [
   "./",
   "./index.html",
-  "./styles.css?v=6",
+  "./styles.css?v=7",
   "./manifest.webmanifest",
   "./icons/icon-180.png",
   "./icons/icon-192.png",
@@ -18,12 +18,12 @@ const ASSETS = [
   "./data/b2_part2.js",
   "./data/c1_part1.js",
   "./data/c1_part2.js",
-  "./data/preloaded-backup.js?v=6",
-  "./js/util.js?v=6",
-  "./js/store.js?v=6",
-  "./js/speech.js?v=6",
-  "./js/ai.js?v=6",
-  "./js/app.js?v=6"
+  "./data/preloaded-backup.js?v=7",
+  "./js/util.js?v=7",
+  "./js/store.js?v=7",
+  "./js/speech.js?v=7",
+  "./js/ai.js?v=7",
+  "./js/app.js?v=7"
 ];
 
 self.addEventListener("install", (e) => {
@@ -47,6 +47,8 @@ self.addEventListener("fetch", (e) => {
   if (
     e.request.method !== "GET" ||
     url.includes("pollinations.ai") ||
+    url.includes("groq.com") ||
+    url.includes("googleapis.com") ||
     url.includes("mymemory.translated.net") ||
     url.includes("languagetool.org") ||
     url.includes("/api/")

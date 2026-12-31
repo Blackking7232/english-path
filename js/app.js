@@ -1526,19 +1526,33 @@
           </div>
         </section>
 
-        <!-- Pollinations AI (senza chiave) -->
+        <!-- Pollinations AI (senza chiave) + Opzione Turbo 0.3s -->
         <section class="sec-card">
-          <span class="eyebrow">Conversazione libera illimitata</span>
-          <h3>Tutor AI · Pollinations AI</h3>
-          <p class="muted-p">
-            La conversazione AI è <b>già attiva</b>: gratuita, illimitata, <b>senza chiave e senza registrazione</b>.
-            A ogni turno ricevi la risposta del tutor, il tasto <b>🇮🇹 Traduci in italiano</b>, il <b>box di correzione</b> sotto la tua frase e <b>3 risposte consigliate</b> cliccabili.
-            Se il server gratuito è momentaneamente occupato, l'app aspetta qualche secondo e riprova da sola.
-          </p>
-          <div class="btn-row">
-            <button class="btn btn-secondary btn-sm" data-action="test-ai">${U.icon("spark", 15)} Prova connessione AI</button>
+          <div class="row-between" style="flex-wrap:wrap;gap:6px">
+            <span class="eyebrow">Speaking & Conversazione C1 · Versione v7</span>
+            <button class="btn btn-secondary btn-xs" data-action="force-app-update">🔄 Aggiorna app (v7)</button>
           </div>
-          <div id="ai-test-status" class="muted-p" style="margin-top:6px"></div>
+          <h3>Coach Madrelingua C1 · Pollinations AI</h3>
+          <p class="muted-p">
+            Il Coach C1 è <b>già attivo senza chiave e senza registrazione</b> (con analisi grammaticale parola per parola: reggenza verbale, preposizioni, possessivi <i>his/her</i>, tempi verbali e locuzioni C1 da madrelingua).
+          </p>
+          <div class="btn-row" style="flex-wrap:wrap">
+            <button class="btn btn-primary btn-sm" data-action="test-ai">${U.icon("spark", 15)} Prova correzione C1</button>
+          </div>
+          <div id="ai-test-status" class="muted-p" style="margin-top:8px"></div>
+
+          <details class="model-answer" style="margin-top:10px">
+            <summary>⚡ Opzionale: Risposta istantanea in 0,3s (zero attese di 45s)</summary>
+            <div class="model-body">
+              <p style="font-size:0.82rem;margin-bottom:8px">
+                Senza chiave Pollinations AI è gratuito ma impone circa 1 risposta ogni 45s sulla stessa rete. Se vuoi risposte <b>istantanee in 0,3 secondi</b> con <b>Llama-3.3-70B</b> (14.400 messaggi gratis/giorno), puoi incollare facoltativamente una chiave gratuita <b>Groq</b> (<code>gsk_...</code> da <a href="https://console.groq.com/keys" target="_blank" rel="noopener">console.groq.com/keys</a>) o <b>Gemini</b> (<code>AIza...</code>):
+              </p>
+              <div class="input-row">
+                <input id="set-turbo-key" type="password" class="text-input" placeholder="Opzionale: gsk_... oppure AIza..." value="${U.esc(set.turboKey || "")}" autocomplete="off"/>
+                <button class="btn btn-secondary btn-sm" data-action="save-turbo-key">Salva</button>
+              </div>
+            </div>
+          </details>
         </section>
 
         <!-- Voice & Study Settings -->
@@ -2327,19 +2341,49 @@
       /* Profile & Settings */
       case "test-ai": {
         const stEl = U.$("#ai-test-status");
-        if (stEl) stEl.textContent = "⏳ Connessione al Coach Madrelingua C1 in corso...";
+        if (stEl) stEl.textContent = "⏳ Test del Coach C1 sulla frase «Sarahh said that she would marry with his boyfriend»...";
         try {
-          const res = await ai.callAIStructured([{ role: "user", text: "I uont go to London" }], {
-            level: store.state.currentLevel || "A2",
-            onWait: (sec) => { if (stEl) stEl.textContent = `⏳ Server gratuito occupato, riprovo tra ${sec}s...`; },
-          });
-          if (stEl) stEl.innerHTML = `<b style="color:var(--ok)">✓ Coach C1 attivo!</b> Risposta: "${U.esc(res.reply)}"` +
-            (res.coaching && res.coaching.corrected ? `<br/>✏️ Correzione: <b>${U.esc(res.coaching.corrected)}</b>` : "") +
-            (res.coaching && res.coaching.nativeIdiomEn ? `<br/>🇬🇧 Madrelingua C1: <b>${U.esc(res.coaching.nativeIdiomEn)}</b>` : "");
+          const res = await ai.callAIStructured(
+            [{ role: "user", text: "Sarahh said that she would marry with his boyfriend" }],
+            {
+              level: store.state.currentLevel || "B1",
+              onWait: (sec) => { if (stEl) stEl.textContent = `⏳ Server gratuito in coda, risposta tra ${sec}s...`; },
+            }
+          );
+          if (stEl) {
+            stEl.innerHTML =
+              `<b style="color:var(--ok)">✓ Coach C1 v7 attivo!</b><br/>` +
+              (res.coaching && res.coaching.corrected ? `✏️ Corretto: <b>${U.esc(res.coaching.corrected)}</b><br/>` : "") +
+              (res.coaching && res.coaching.nativeIdiomEn ? `🇬🇧 Madrelingua C1: <b>“${U.esc(res.coaching.nativeIdiomEn)}”</b>` : "");
+          }
           U.sfx("ok");
         } catch (e) {
           if (stEl) stEl.innerHTML = `<b style="color:var(--coral)">Non raggiungibile:</b> ${U.esc(e.message)}. Controlla la connessione e riprova.`;
         }
+        break;
+      }
+      case "save-turbo-key": {
+        const inp = U.$("#set-turbo-key");
+        const val = inp ? inp.value.trim() : "";
+        store.state.settings.turboKey = val;
+        store.save();
+        U.toast(val ? "Modalità Turbo 0,3s attivata!" : "Chiave rimossa: attivo Pollinations AI senza chiave.");
+        render();
+        break;
+      }
+      case "force-app-update": {
+        U.toast("Aggiornamento all'ultima versione (i tuoi progressi restano salvati)...");
+        try {
+          if ("serviceWorker" in navigator) {
+            const regs = await navigator.serviceWorker.getRegistrations();
+            await Promise.all(regs.map((r) => r.unregister()));
+          }
+          if ("caches" in window) {
+            const keys = await caches.keys();
+            await Promise.all(keys.map((k) => caches.delete(k)));
+          }
+        } catch (e) { /* ignore */ }
+        location.replace(location.pathname + "?v=" + Date.now());
         break;
       }
       case "set-accent":
@@ -2645,7 +2689,14 @@
         }
       });
       navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" })
-        .then((reg) => { try { reg.update(); } catch (e) {} })
+        .then((reg) => {
+          try { reg.update(); } catch (e) {}
+          document.addEventListener("visibilitychange", () => {
+            if (document.visibilityState === "visible") {
+              try { reg.update(); } catch (e) {}
+            }
+          });
+        })
         .catch(() => {});
     }
   }

@@ -231,7 +231,11 @@
 
     exportJSON() {
       const copy = JSON.parse(JSON.stringify(this.state));
-      if (copy.settings) { delete copy.settings.geminiKey; delete copy.settings.geminiModel; }
+      if (copy.settings) {
+        delete copy.settings.geminiKey;
+        delete copy.settings.geminiModel;
+        delete copy.settings.turboKey;
+      }
       return JSON.stringify(copy, null, 2);
     },
 
